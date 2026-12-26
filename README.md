@@ -88,6 +88,10 @@ app/src/main/java/com/elvora/farmmanager/
 └── MainActivity.kt
 ```
 
+## Documentation
+
+- [Structured App Development Blueprint](docs/DEVELOPMENT_BLUEPRINT.md) — Architecture, navigation map, Room ER diagram, transaction sequence flows, design tokens, and v1.1+ roadmap.
+
 ## Build & Run Tests
 
 Requirements:
