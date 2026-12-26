@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Oyster mushroom cluster emblem -->
+    <path
+        android:fillColor="#A6E9C3"
+        android:pathData="M30,52 C28,36 42,26 56,28 C66,29 74,36 74,46 C64,44 48,46 30,52 Z" />
+    <path
+        android:fillColor="#2FA866"
+        android:pathData="M24,60 C24,49 36,44 48,46 C56,48 61,53 60,60 C48,58 34,58 24,60 Z" />
+    <path
+        android:fillColor="#E8EFEA"
+        android:pathData="M48,56 L58,56 L61,80 L45,80 Z" />
+    <path
+        android:fillColor="#6CD49B"
+        android:pathData="M56,55 C60,47 72,45 80,50 C84,53 84,58 82,62 C73,59 64,58 56,55 Z" />
+    <path
+        android:fillColor="#D4EAE0"
+        android:pathData="M40,60 L46,60 L48,80 L42,80 Z" />
+</vector>

@@ -1,0 +1,2 @@
+-keep class com.elvora.farmmanager.data.backup.** { *; }
+-keep class com.elvora.farmmanager.data.local.entity.** { *; }
