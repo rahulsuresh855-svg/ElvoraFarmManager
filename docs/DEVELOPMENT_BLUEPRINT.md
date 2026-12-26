@@ -257,6 +257,7 @@ ElvoraFarmManager/
 | **Phase 4** | Financial Analytics, strict cash vs accrual P&L, unit economics, break-even & Vico 3.4.0 charts | Completed |
 | **Phase 5** | PDF/CSV/Excel (`.xlsx`) reports, Invoice & Ledger PDFs, JSON Backup/Restore, WorkManager & AI Advisor | Completed |
 | **Release v1.0.0** | Automated tests (8/8 passed), verified APK (`21 MB`), public GitHub repo & release backup | Completed |
+| **v1.1.0 (Cloud)** | Google Account Sign-In (`Credential Manager`), private Google Drive `appDataFolder` backup/restore & daily `WorkManager` auto-backup (`10/10` tests passed, `23 MB` APK) | Completed |
 
 ### Recommended Next Iterations (v1.1+)
 - **Camera QR Scanner** (CameraX + ML Kit / ZXing) to scan batch labels directly inside the grow room

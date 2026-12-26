@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Settings
@@ -80,11 +81,13 @@ import kotlinx.coroutines.launch
 @Composable
 fun MoreScreen(
     state: FarmDataState,
+    signedInEmail: String = "",
     onOpenInventory: () -> Unit,
     onOpenReturns: () -> Unit,
     onOpenReports: () -> Unit,
     onOpenAiAdvisor: () -> Unit,
     onOpenProducts: () -> Unit,
+    onOpenCloudBackup: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     LazyColumn(
@@ -139,6 +142,15 @@ fun MoreScreen(
                 subtitle = "${state.products.size} mushroom products & pack sizes",
                 accent = ElvoraColors.ForestBright,
                 onClick = onOpenProducts,
+            )
+        }
+        item {
+            MoreMenuRow(
+                icon = Icons.Outlined.CloudUpload,
+                title = "Google Account & Backup",
+                subtitle = if (signedInEmail.isNotBlank()) "Signed in: $signedInEmail" else "Sign in with Google Drive appDataFolder backup",
+                accent = ElvoraColors.BlueInfo,
+                onClick = onOpenCloudBackup,
             )
         }
         item {

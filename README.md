@@ -52,7 +52,8 @@ A production-ready, offline-first native Android ERP application built for speci
    - **Reports & Exports**: PDF, CSV & Excel (`.xlsx`) for Daily Production, Daily Sales, Monthly P&L, Customer Ledger, Expense Report, Batch Performance & Inventory Report
    - **AI Business Advisor**: 100% offline deterministic analysis detecting declining production, electricity cost spikes, high contamination rates, low-profit customers, overdue credit, unsold stock, abnormal wastage & cash collection health. Optional OpenAI-compatible API commentary when user configures a key in Settings.
    - **Products & Pricing**: Multiple mushroom products & customizable pack weights/prices
-   - **Settings & Backup**: Farm profile, INR defaults, negative inventory override, WorkManager reminder toggles, JSON backup export/restore, Load Sample Data & Clear All Data
+   - **Google Account & Drive Backup**: Modern Android `Credential Manager` Sign-In + private `drive.appdata` cloud backup (upload, list, restore, delete snapshots + optional daily `WorkManager` auto-backup). Works 100% offline with zero sign-in required; configure your own OAuth 2.0 Web Client ID in-app or via `strings.xml` (`google_web_client_id`).
+   - **Settings & Backup**: Farm profile, INR defaults, negative inventory override, WorkManager reminder toggles, local JSON backup export/restore, Load Sample Data & Clear All Data
 
 ## Database Design (13 Room Entities)
 

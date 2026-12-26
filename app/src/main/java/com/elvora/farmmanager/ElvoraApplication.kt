@@ -4,8 +4,10 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.elvora.farmmanager.data.cloud.CloudBackupPreferences
 import com.elvora.farmmanager.data.local.ElvoraDatabase
 import com.elvora.farmmanager.data.repository.FarmRepository
+import com.elvora.farmmanager.worker.CloudBackupWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +18,7 @@ class ElvoraApplication : Application() {
 
     val database: ElvoraDatabase by lazy { ElvoraDatabase.getInstance(this) }
     val repository: FarmRepository by lazy { FarmRepository(database) }
+    val cloudBackupPreferences: CloudBackupPreferences by lazy { CloudBackupPreferences(this) }
 
     override fun onCreate() {
         super.onCreate()
@@ -27,6 +30,10 @@ class ElvoraApplication : Application() {
                 runCatching {
                     com.elvora.farmmanager.worker.FarmReminderWorker.schedule(this@ElvoraApplication)
                 }
+            }
+            val cloud = cloudBackupPreferences.state.value
+            if (cloud.isSignedIn && cloud.autoBackupEnabled) {
+                runCatching { CloudBackupWorker.schedule(this@ElvoraApplication) }
             }
         }
     }

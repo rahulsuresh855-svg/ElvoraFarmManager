@@ -92,6 +92,10 @@ dependencies {
 
     implementation(libs.zxing.core)
     implementation(libs.gson)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services)
+    implementation(libs.google.identity.googleid)
+    implementation(libs.play.services.auth)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)

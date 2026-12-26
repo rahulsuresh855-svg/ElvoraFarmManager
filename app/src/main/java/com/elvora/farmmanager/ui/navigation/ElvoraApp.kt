@@ -50,6 +50,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.elvora.farmmanager.ElvoraApplication
 import com.elvora.farmmanager.data.export.ReportExporter
 import com.elvora.farmmanager.data.local.entity.ExpenseEntity
 import com.elvora.farmmanager.domain.model.ExportFormat
@@ -58,6 +59,7 @@ import com.elvora.farmmanager.ui.screens.dashboard.DashboardScreen
 import com.elvora.farmmanager.ui.screens.finance.ExpenseFormSheet
 import com.elvora.farmmanager.ui.screens.finance.FinanceScreen
 import com.elvora.farmmanager.ui.screens.more.AiAdvisorScreen
+import com.elvora.farmmanager.ui.screens.more.CloudBackupScreen
 import com.elvora.farmmanager.ui.screens.more.InventoryScreen
 import com.elvora.farmmanager.ui.screens.more.MoreScreen
 import com.elvora.farmmanager.ui.screens.more.ProductsScreen
@@ -95,6 +97,7 @@ object Routes {
     const val REPORTS = "reports"
     const val AI_ADVISOR = "ai_advisor"
     const val PRODUCTS = "products"
+    const val CLOUD_BACKUP = "cloud_backup"
     const val SETTINGS = "settings"
     const val BATCH_DETAIL = "batch_detail/{batchId}"
     const val CUSTOMER_DETAIL = "customer_detail/{customerId}"
@@ -109,6 +112,8 @@ object Routes {
 fun ElvoraApp(viewModel: FarmViewModel) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val cloudPrefs = remember(context) { (context.applicationContext as ElvoraApplication).cloudBackupPreferences }
+    val cloudState by cloudPrefs.state.collectAsState()
     val state by viewModel.state.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -267,11 +272,13 @@ fun ElvoraApp(viewModel: FarmViewModel) {
                     composable(TopTab.MORE.route) {
                         MoreScreen(
                             state = state,
+                            signedInEmail = cloudState.signedInEmail,
                             onOpenInventory = { navController.navigate(Routes.INVENTORY) },
                             onOpenReturns = { navController.navigate(Routes.RETURNS) },
                             onOpenReports = { navController.navigate(Routes.REPORTS) },
                             onOpenAiAdvisor = { navController.navigate(Routes.AI_ADVISOR) },
                             onOpenProducts = { navController.navigate(Routes.PRODUCTS) },
+                            onOpenCloudBackup = { navController.navigate(Routes.CLOUD_BACKUP) },
                             onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         )
                     }
@@ -318,6 +325,15 @@ fun ElvoraApp(viewModel: FarmViewModel) {
                             state = state,
                             onBack = { navController.popBackStack() },
                             onSaveProduct = { viewModel.saveProduct(it) },
+                        )
+                    }
+
+                    composable(Routes.CLOUD_BACKUP) {
+                        CloudBackupScreen(
+                            database = viewModel.repository.db,
+                            cloudPrefs = cloudPrefs,
+                            onBack = { navController.popBackStack() },
+                            onMessage = { msg, err -> viewModel.emitMessage(msg, err) },
                         )
                     }
 
