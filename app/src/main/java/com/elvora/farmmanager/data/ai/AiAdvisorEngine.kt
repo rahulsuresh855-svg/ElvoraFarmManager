@@ -204,6 +204,20 @@ object AiAdvisorEngine {
             )
         }
 
+        if (insights.isEmpty()) {
+            val allTime = state.allTimeFinancialSnapshot()
+            insights.add(
+                FarmInsight(
+                    id = "all_time_summary",
+                    title = "Farm operations are steady with no active alerts",
+                    category = InsightCategory.PRODUCTION,
+                    severity = InsightSeverity.INFO,
+                    evidence = "All-time net revenue: ${MoneyUtils.formatInr(allTime.netRevenuePaise, sym)}, cash collected: ${MoneyUtils.formatInr(allTime.cashCollectedPaise, sym)}, harvested: ${WeightUtils.formatKg(allTime.salableHarvestedGrams)}.",
+                    recommendation = "Continue logging daily harvests, sales, and expenses to unlock weekly yield trends and monthly cash-collection alerts.",
+                ),
+            )
+        }
+
         return insights
     }
 
@@ -211,8 +225,11 @@ object AiAdvisorEngine {
      * Optional online LLM narrative summary using user-supplied OpenAI-compatible API key & endpoint.
      * Sends only aggregated farm metrics (never fabricates data). Fails gracefully if offline or misconfigured.
      */
-    suspend fun generateOptionalAiNarrative(state: FarmDataState): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = state.settings.aiApiKey.trim()
+    suspend fun generateOptionalAiNarrative(
+        state: FarmDataState,
+        apiKeyOverride: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = (apiKeyOverride ?: state.settings.aiApiKey).trim()
         val endpoint = state.settings.aiEndpoint.trim().ifBlank { "https://api.openai.com/v1/chat/completions" }
         val model = state.settings.aiModel.trim().ifBlank { "gpt-4o-mini" }
         if (apiKey.isBlank()) {

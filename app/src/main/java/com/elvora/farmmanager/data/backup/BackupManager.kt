@@ -20,6 +20,9 @@ import com.elvora.farmmanager.data.local.entity.ProductionBatchEntity
 import com.elvora.farmmanager.data.local.entity.SaleEntity
 import com.elvora.farmmanager.data.local.entity.SaleItemEntity
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.io.File
 
 data class FarmBackupPayload(
@@ -41,11 +44,54 @@ data class FarmBackupPayload(
 )
 
 object BackupManager {
+    const val SUPPORTED_FORMAT_VERSION = 1
+    private val KNOWN_ARRAY_KEYS = listOf(
+        "products",
+        "customers",
+        "productionBatches",
+        "batchFlushes",
+        "harvests",
+        "sales",
+        "saleItems",
+        "payments",
+        "expenses",
+        "inventoryItems",
+        "inventoryTransactions",
+        "productReturns",
+    )
+    private val SENSITIVE_CREDENTIAL_KEYS = setOf(
+        "aiApiKey",
+        "apiKey",
+        "accessToken",
+        "refreshToken",
+        "idToken",
+        "oauthToken",
+        "clientSecret",
+        "password",
+        "secret",
+    )
     private val gson = GsonBuilder().setPrettyPrinting().create()
+
+    internal fun stripSensitiveFields(element: JsonElement) {
+        when {
+            element.isJsonObject -> {
+                val obj = element.asJsonObject
+                val keysToRemove = obj.keySet().filter { key ->
+                    SENSITIVE_CREDENTIAL_KEYS.any { it.equals(key, ignoreCase = true) }
+                }
+                keysToRemove.forEach { obj.remove(it) }
+                obj.keySet().forEach { key -> obj.get(key)?.let(::stripSensitiveFields) }
+            }
+            element.isJsonArray -> {
+                element.asJsonArray.forEach(::stripSensitiveFields)
+            }
+        }
+    }
 
     suspend fun exportJson(db: ElvoraDatabase): String {
         val payload = FarmBackupPayload(
-            settings = db.settingsDao().getSettings(),
+            // Strip device-local API secrets so portable/cloud backups never leak plaintext keys.
+            settings = db.settingsDao().getSettings()?.copy(aiApiKey = ""),
             products = db.productDao().getAll(),
             customers = db.customerDao().getAll(),
             productionBatches = db.productionBatchDao().getAll(),
@@ -59,7 +105,9 @@ object BackupManager {
             inventoryTransactions = db.inventoryDao().getAllTransactions(),
             productReturns = db.productReturnDao().getAll(),
         )
-        return gson.toJson(payload)
+        val tree = gson.toJsonTree(payload)
+        stripSensitiveFields(tree)
+        return gson.toJson(tree)
     }
 
     suspend fun exportAndShare(context: Context, db: ElvoraDatabase): File {
@@ -79,11 +127,69 @@ object BackupManager {
         return file
     }
 
+    internal fun validateBackupJson(json: String) {
+        if (json.isBlank()) {
+            throw IllegalArgumentException("Backup file is empty.")
+        }
+        val element = try {
+            JsonParser.parseString(json)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Backup file is not valid JSON.", e)
+        }
+        if (!element.isJsonObject) {
+            throw IllegalArgumentException("Backup file must be a JSON object.")
+        }
+        val obj = element.asJsonObject
+        val versionEl = obj.get("formatVersion")
+            ?: throw IllegalArgumentException("Invalid backup file: missing formatVersion.")
+        val version = runCatching {
+            if (versionEl.isJsonPrimitive && versionEl.asJsonPrimitive.isNumber) versionEl.asInt else null
+        }.getOrNull()
+            ?: throw IllegalArgumentException("Invalid backup file: formatVersion must be a number.")
+        if (version != SUPPORTED_FORMAT_VERSION) {
+            throw IllegalArgumentException("Unsupported backup format version: $version.")
+        }
+        val settingsEl = obj.get("settings")
+        if (settingsEl != null && !settingsEl.isJsonNull && !settingsEl.isJsonObject) {
+            throw IllegalArgumentException("Invalid backup file: settings must be a JSON object.")
+        }
+        var foundKnownTable = settingsEl != null && settingsEl.isJsonObject
+        for (key in KNOWN_ARRAY_KEYS) {
+            val tableEl = obj.get(key) ?: continue
+            if (tableEl.isJsonNull) continue
+            if (!tableEl.isJsonArray) {
+                throw IllegalArgumentException("Invalid backup file: '$key' must be a JSON array.")
+            }
+            foundKnownTable = true
+        }
+        if (!foundKnownTable) {
+            throw IllegalArgumentException("Invalid backup file: no recognizable farm data tables found.")
+        }
+    }
+
     suspend fun importJson(db: ElvoraDatabase, json: String): Int {
-        val payload = gson.fromJson(json, FarmBackupPayload::class.java)
+        validateBackupJson(json)
+        val sanitizedTree = JsonParser.parseString(json)
+        // Never allow untrusted or legacy backup JSON files to inject/overwrite credentials.
+        stripSensitiveFields(sanitizedTree)
+        val payload = gson.fromJson(sanitizedTree, FarmBackupPayload::class.java)
             ?: throw IllegalArgumentException("Invalid backup file.")
+        val products = payload.products.orEmpty()
+        val customers = payload.customers.orEmpty()
+        val productionBatches = payload.productionBatches.orEmpty()
+        val batchFlushes = payload.batchFlushes.orEmpty()
+        val harvests = payload.harvests.orEmpty()
+        val sales = payload.sales.orEmpty()
+        val saleItems = payload.saleItems.orEmpty()
+        val payments = payload.payments.orEmpty()
+        val expenses = payload.expenses.orEmpty()
+        val inventoryItems = payload.inventoryItems.orEmpty()
+        val inventoryTransactions = payload.inventoryTransactions.orEmpty()
+        val productReturns = payload.productReturns.orEmpty()
+
         var count = 0
         db.withTransaction {
+            val existingAiApiKey = db.settingsDao().getSettings()?.aiApiKey.orEmpty()
             db.productReturnDao().deleteAll()
             db.inventoryDao().deleteAllTransactions()
             db.saleDao().deleteAllPayments()
@@ -97,28 +203,28 @@ object BackupManager {
             db.customerDao().deleteAll()
             db.productDao().deleteAll()
 
-            payload.settings?.let { db.settingsDao().upsert(it) }
-            payload.products.forEach {
-                db.productDao().insert(it)
-                count++
+            payload.settings?.let { restored ->
+                val merged = restored.copy(aiApiKey = existingAiApiKey)
+                db.settingsDao().upsert(merged)
             }
-            payload.customers.forEach { db.customerDao().insert(it); count++ }
-            payload.productionBatches.forEach { db.productionBatchDao().insert(it); count++ }
-            if (payload.batchFlushes.isNotEmpty()) {
-                db.productionBatchDao().insertFlushes(payload.batchFlushes)
-                count += payload.batchFlushes.size
+            products.forEach { db.productDao().insert(it); count++ }
+            customers.forEach { db.customerDao().insert(it); count++ }
+            productionBatches.forEach { db.productionBatchDao().insert(it); count++ }
+            if (batchFlushes.isNotEmpty()) {
+                db.productionBatchDao().insertFlushes(batchFlushes)
+                count += batchFlushes.size
             }
-            payload.harvests.forEach { db.harvestDao().insert(it); count++ }
-            payload.sales.forEach { db.saleDao().insertSale(it); count++ }
-            if (payload.saleItems.isNotEmpty()) {
-                db.saleDao().insertItems(payload.saleItems)
-                count += payload.saleItems.size
+            harvests.forEach { db.harvestDao().insert(it); count++ }
+            sales.forEach { db.saleDao().insertSale(it); count++ }
+            if (saleItems.isNotEmpty()) {
+                db.saleDao().insertItems(saleItems)
+                count += saleItems.size
             }
-            payload.payments.forEach { db.saleDao().insertPayment(it); count++ }
-            payload.expenses.forEach { db.expenseDao().insert(it); count++ }
-            payload.inventoryItems.forEach { db.inventoryDao().insertItem(it); count++ }
-            payload.inventoryTransactions.forEach { db.inventoryDao().insertTransaction(it); count++ }
-            payload.productReturns.forEach { db.productReturnDao().insert(it); count++ }
+            payments.forEach { db.saleDao().insertPayment(it); count++ }
+            expenses.forEach { db.expenseDao().insert(it); count++ }
+            inventoryItems.forEach { db.inventoryDao().insertItem(it); count++ }
+            inventoryTransactions.forEach { db.inventoryDao().insertTransaction(it); count++ }
+            productReturns.forEach { db.productReturnDao().insert(it); count++ }
         }
         return count
     }

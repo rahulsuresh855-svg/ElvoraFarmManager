@@ -1,12 +1,10 @@
 package com.elvora.farmmanager.ui.screens.more
 
 import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,13 +27,12 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,11 +41,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,24 +59,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.elvora.farmmanager.core.util.DateUtils
 import com.elvora.farmmanager.data.backup.BackupManager
+import com.elvora.farmmanager.data.cloud.AuthorizedDriveSession
+import com.elvora.farmmanager.data.cloud.BackupRunStatus
 import com.elvora.farmmanager.data.cloud.CloudBackupPreferences
 import com.elvora.farmmanager.data.cloud.DriveAuthOutcome
 import com.elvora.farmmanager.data.cloud.DriveBackupFile
+import com.elvora.farmmanager.data.cloud.DriveUnauthorizedException
 import com.elvora.farmmanager.data.cloud.GoogleAuthManager
 import com.elvora.farmmanager.data.cloud.GoogleDriveBackupClient
 import com.elvora.farmmanager.data.local.ElvoraDatabase
 import com.elvora.farmmanager.ui.components.ConfirmActionDialog
 import com.elvora.farmmanager.ui.components.ElvoraCard
-import com.elvora.farmmanager.ui.components.ElvoraTextField
 import com.elvora.farmmanager.ui.components.StatusChip
 import com.elvora.farmmanager.ui.theme.ElvoraColors
 import com.elvora.farmmanager.worker.CloudBackupWorker
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
-private enum class PendingDriveAction { LIST, UPLOAD, RESTORE, DELETE }
+private enum class PendingDriveAction { CONNECT, LIST, UPLOAD, RESTORE, RESTORE_LATEST, DELETE }
 
 @Composable
 fun CloudBackupScreen(
@@ -86,62 +91,190 @@ fun CloudBackupScreen(
     onMessage: (String, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val authManager = remember(context) { GoogleAuthManager(context) }
     val scope = rememberCoroutineScope()
     val cloudState by cloudPrefs.state.collectAsState()
 
-    var clientIdInput by remember(cloudState.webClientIdOverride) {
-        mutableStateOf(cloudState.webClientIdOverride)
-    }
-    var showSetup by remember { mutableStateOf(cloudPrefs.effectiveWebClientId().isBlank()) }
     var isBusy by remember { mutableStateOf(false) }
+    var lastErrorBanner by rememberSaveable { mutableStateOf<String?>(null) }
     var backups by remember { mutableStateOf<List<DriveBackupFile>>(emptyList()) }
     var restoreTarget by remember { mutableStateOf<DriveBackupFile?>(null) }
     var deleteTarget by remember { mutableStateOf<DriveBackupFile?>(null) }
-    var pendingAction by remember { mutableStateOf<Pair<PendingDriveAction, DriveBackupFile?>?>(null) }
+    var pendingAccountEmail by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingActionName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFileName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFileModifiedTime by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFileSizeBytes by rememberSaveable { mutableLongStateOf(0L) }
+    var lastLoadedEmail by rememberSaveable { mutableStateOf<String?>(null) }
 
-    suspend fun runDriveAction(token: String, action: PendingDriveAction, file: DriveBackupFile?) {
+    fun reportError(message: String) {
+        lastErrorBanner = message
+        onMessage(message, true)
+    }
+
+    fun reportSuccess(message: String) {
+        lastErrorBanner = null
+        onMessage(message, false)
+    }
+
+    fun clearPendingConsentState() {
+        pendingAccountEmail = null
+        pendingActionName = null
+        pendingFileId = null
+        pendingFileName = null
+        pendingFileModifiedTime = null
+        pendingFileSizeBytes = 0L
+    }
+
+    fun readPendingAction(): Pair<PendingDriveAction, DriveBackupFile?>? {
+        val action = pendingActionName?.let { name -> runCatching { PendingDriveAction.valueOf(name) }.getOrNull() }
+            ?: return null
+        val file = pendingFileId?.takeIf { it.isNotBlank() }?.let { id ->
+            DriveBackupFile(
+                id = id,
+                name = pendingFileName.orEmpty(),
+                modifiedTime = pendingFileModifiedTime.orEmpty(),
+                sizeBytes = pendingFileSizeBytes,
+            )
+        }
+        return action to file
+    }
+
+    var launchConsentRequest by remember { mutableStateOf<((PendingDriveAction, DriveBackupFile?, String?, android.app.PendingIntent) -> Unit)?>(null) }
+
+    suspend fun runDriveAction(
+        session: AuthorizedDriveSession,
+        action: PendingDriveAction,
+        file: DriveBackupFile?,
+        allowReauthRetry: Boolean = true,
+    ) {
+        val targetEmail = session.email?.takeIf { it.isNotBlank() }
+            ?: pendingAccountEmail?.takeIf { it.isNotBlank() }
+            ?: cloudState.signedInEmail.takeIf { it.isNotBlank() }
+
+        suspend fun handleUnauthorized(error: Throwable): Boolean {
+            if (error !is DriveUnauthorizedException || !allowReauthRetry) return false
+            authManager.invalidateToken(session.accessToken)
+            val reauthRes = authManager.authorizeDriveAppData(targetEmail)
+            val outcome = reauthRes.getOrElse {
+                reportError(GoogleAuthManager.formatAuthError(it))
+                return true
+            }
+            when (outcome) {
+                is DriveAuthOutcome.Ready -> runDriveAction(outcome.session, action, file, allowReauthRetry = false)
+                is DriveAuthOutcome.NeedsConsent -> {
+                    cloudPrefs.setBackupStatus(BackupRunStatus.NEEDS_REAUTH, "Google Drive reauthorization required.")
+                    launchConsentRequest?.invoke(action, file, targetEmail, outcome.pendingIntent)
+                }
+            }
+            return true
+        }
+
         isBusy = true
         try {
             when (action) {
-                PendingDriveAction.LIST -> {
-                    GoogleDriveBackupClient.listBackups(token)
+                PendingDriveAction.CONNECT -> {
+                    val resolvedEmail = targetEmail.orEmpty()
+                    val resolvedName = session.displayName?.takeIf { it.isNotBlank() }
+                        ?: resolvedEmail.substringBefore('@')
+                    val previousEmail = cloudState.signedInEmail
+                    if (previousEmail != resolvedEmail) {
+                        backups = emptyList()
+                    }
+                    if (resolvedEmail.isNotBlank()) {
+                        lastLoadedEmail = resolvedEmail
+                        cloudPrefs.saveConnectedAccount(resolvedEmail, resolvedName)
+                        reportSuccess("Connected to $resolvedEmail")
+                    } else {
+                        reportSuccess("Google Drive connected")
+                    }
+                    pendingAccountEmail = null
+                    GoogleDriveBackupClient.listBackups(session.accessToken)
                         .onSuccess { backups = it }
-                        .onFailure { onMessage(it.message ?: "Failed to list Drive backups", true) }
+                        .onFailure { err ->
+                            if (!handleUnauthorized(err)) {
+                                reportError(err.message ?: "Connected, could not list backups yet")
+                            }
+                        }
+                }
+                PendingDriveAction.LIST -> {
+                    GoogleDriveBackupClient.listBackups(session.accessToken)
+                        .onSuccess {
+                            lastErrorBanner = null
+                            backups = it
+                        }
+                        .onFailure { err ->
+                            if (!handleUnauthorized(err)) {
+                                reportError(err.message ?: "Failed to list Drive backups")
+                            }
+                        }
                 }
                 PendingDriveAction.UPLOAD -> {
                     val json = BackupManager.exportJson(database)
                     val fileName = "elvora_backup_${DateUtils.timestampForFile()}.json"
-                    GoogleDriveBackupClient.uploadBackup(token, fileName, json)
+                    cloudPrefs.setBackupStatus(BackupRunStatus.RUNNING)
+                    GoogleDriveBackupClient.uploadBackup(session.accessToken, fileName, json)
                         .onSuccess { uploaded ->
                             cloudPrefs.recordBackupSuccess(uploaded.name, uploaded.sizeBytes)
-                            onMessage("Backed up to Google Drive (${formatBytes(uploaded.sizeBytes)})", false)
-                            GoogleDriveBackupClient.listBackups(token).onSuccess { backups = it }
+                            reportSuccess("Backed up to Google Drive (${formatBytes(uploaded.sizeBytes)})")
+                            GoogleDriveBackupClient.listBackups(session.accessToken).onSuccess { backups = it }
                         }
-                        .onFailure { onMessage(it.message ?: "Drive backup failed", true) }
+                        .onFailure { err ->
+                            if (!handleUnauthorized(err)) {
+                                val msg = err.message ?: "Drive backup failed"
+                                cloudPrefs.setBackupStatus(BackupRunStatus.FAILED, msg)
+                                reportError(msg)
+                            }
+                        }
+                }
+                PendingDriveAction.RESTORE_LATEST -> {
+                    GoogleDriveBackupClient.listBackups(session.accessToken)
+                        .onSuccess { list ->
+                            backups = list
+                            val latest = list.firstOrNull()
+                            if (latest != null) {
+                                lastErrorBanner = null
+                                restoreTarget = latest
+                            } else {
+                                reportError("No Google Drive backup found yet.")
+                            }
+                        }
+                        .onFailure { err ->
+                            if (!handleUnauthorized(err)) {
+                                reportError(err.message ?: "Failed to check Drive backups")
+                            }
+                        }
                 }
                 PendingDriveAction.RESTORE -> {
                     val target = file ?: return
-                    GoogleDriveBackupClient.downloadBackupJson(token, target.id)
+                    GoogleDriveBackupClient.downloadBackupJson(session.accessToken, target.id)
                         .onSuccess { json ->
                             try {
                                 val count = BackupManager.importJson(database, json)
-                                onMessage("Restored $count records from Google Drive", false)
+                                reportSuccess("Restored $count records from Google Drive")
                             } catch (e: Exception) {
-                                onMessage("Invalid backup file: ${e.message}", true)
+                                reportError("Invalid backup file: ${e.message}")
                             }
                         }
-                        .onFailure { onMessage(it.message ?: "Drive restore failed", true) }
+                        .onFailure { err ->
+                            if (!handleUnauthorized(err)) {
+                                reportError(err.message ?: "Drive restore failed")
+                            }
+                        }
                 }
                 PendingDriveAction.DELETE -> {
                     val target = file ?: return
-                    GoogleDriveBackupClient.deleteBackup(token, target.id)
+                    GoogleDriveBackupClient.deleteBackup(session.accessToken, target.id)
                         .onSuccess {
                             backups = backups.filterNot { it.id == target.id }
-                            onMessage("Deleted cloud backup", false)
+                            reportSuccess("Deleted cloud backup")
                         }
-                        .onFailure { onMessage(it.message ?: "Delete failed", true) }
+                        .onFailure { err ->
+                            if (!handleUnauthorized(err)) {
+                                reportError(err.message ?: "Delete failed")
+                            }
+                        }
                 }
             }
         } finally {
@@ -152,37 +285,100 @@ fun CloudBackupScreen(
     val consentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val pending = pendingAction
-        pendingAction = null
+        val pending = readPendingAction()
+        val fallbackEmail = pendingAccountEmail ?: cloudState.signedInEmail.takeIf { it.isNotBlank() }
+        clearPendingConsentState()
         if (pending == null) return@rememberLauncherForActivityResult
-        authManager.extractTokenFromConsentResult(result.data)
-            .onSuccess { token ->
-                scope.launch { runDriveAction(token, pending.first, pending.second) }
+        if (result.resultCode == Activity.RESULT_CANCELED && result.data == null) {
+            reportError("Google Drive connection cancelled.")
+            return@rememberLauncherForActivityResult
+        }
+        authManager.extractSessionFromConsentResult(result.data, fallbackEmail)
+            .onSuccess { session ->
+                scope.launch { runDriveAction(session, pending.first, pending.second, allowReauthRetry = false) }
             }
             .onFailure {
-                onMessage(it.message ?: "Drive permission denied", true)
+                reportError(GoogleAuthManager.formatAuthError(it))
             }
     }
 
-    fun triggerDriveAction(action: PendingDriveAction, file: DriveBackupFile? = null) {
-        if (!cloudState.isSignedIn) {
-            onMessage("Sign in with Google first.", true)
+    launchConsentRequest = { action, file, accountEmail, pendingIntent ->
+        pendingAccountEmail = accountEmail
+        pendingActionName = action.name
+        pendingFileId = file?.id
+        pendingFileName = file?.name
+        pendingFileModifiedTime = file?.modifiedTime
+        pendingFileSizeBytes = file?.sizeBytes ?: 0L
+        try {
+            consentLauncher.launch(IntentSenderRequest.Builder(pendingIntent).build())
+        } catch (_: Exception) {
+            clearPendingConsentState()
+            onMessage("Could not open Google Drive permission screen.", true)
+        }
+    }
+
+    fun triggerDriveAction(
+        action: PendingDriveAction,
+        accountEmail: String? = cloudState.signedInEmail.takeIf { it.isNotBlank() },
+        file: DriveBackupFile? = null,
+    ) {
+        if (action != PendingDriveAction.CONNECT && accountEmail.isNullOrBlank()) {
+            onMessage("Connect a Google account first.", true)
             return
         }
         scope.launch {
             isBusy = true
-            val authRes = authManager.authorizeDriveAppData()
-            isBusy = false
+            val authRes = try {
+                authManager.authorizeDriveAppData(accountEmail)
+            } finally {
+                isBusy = false
+            }
             authRes.onSuccess { outcome ->
                 when (outcome) {
-                    is DriveAuthOutcome.Token -> runDriveAction(outcome.accessToken, action, file)
+                    is DriveAuthOutcome.Ready -> runDriveAction(outcome.session, action, file)
                     is DriveAuthOutcome.NeedsConsent -> {
-                        pendingAction = action to file
-                        consentLauncher.launch(IntentSenderRequest.Builder(outcome.pendingIntent).build())
+                        launchConsentRequest?.invoke(action, file, accountEmail, outcome.pendingIntent)
                     }
                 }
             }.onFailure {
-                onMessage(it.message ?: "Could not authorize Google Drive", true)
+                reportError(GoogleAuthManager.formatAuthError(it))
+            }
+        }
+    }
+
+    val accountPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val chosenEmail = authManager.extractChosenAccountEmail(result.data)
+        if (chosenEmail == null) {
+            onMessage("No Google account selected.", true)
+            return@rememberLauncherForActivityResult
+        }
+        pendingAccountEmail = chosenEmail
+        triggerDriveAction(PendingDriveAction.CONNECT, accountEmail = chosenEmail)
+    }
+
+    fun launchAccountPicker(currentEmail: String? = null) {
+        try {
+            accountPickerLauncher.launch(authManager.createAccountPickerIntent(currentEmail))
+        } catch (_: ActivityNotFoundException) {
+            onMessage("No Google account picker found on this device. Install or enable Google Play Services.", true)
+        }
+    }
+
+    LaunchedEffect(cloudState.signedInEmail) {
+        val email = cloudState.signedInEmail
+        if (email.isBlank() || email == lastLoadedEmail) return@LaunchedEffect
+        lastLoadedEmail = email
+        val outcome = authManager.authorizeDriveAppData(email).getOrNull()
+        if (outcome is DriveAuthOutcome.Ready) {
+            isBusy = true
+            try {
+                GoogleDriveBackupClient.listBackups(outcome.session.accessToken)
+                    .onSuccess { backups = it }
+            } finally {
+                isBusy = false
             }
         }
     }
@@ -200,15 +396,37 @@ fun CloudBackupScreen(
             }
             Text("Google Account & Backup", style = MaterialTheme.typography.headlineMedium, color = ElvoraColors.TextPrimary)
             Text(
-                "Sign in with Google to back up your farm data privately in Drive appDataFolder.",
+                "Connect your Google account to save and restore backups privately in Google Drive.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ElvoraColors.TextSecondary,
             )
         }
 
-        // Google Account Card
+        lastErrorBanner?.let { errorText ->
+            item {
+                ElvoraCard(
+                    borderColor = ElvoraColors.RedAlert.copy(alpha = 0.6f),
+                    containerColor = ElvoraColors.RedAlert.copy(alpha = 0.1f),
+                ) {
+                    Text("Last Drive Error", style = MaterialTheme.typography.titleSmall, color = ElvoraColors.RedAlert)
+                    Spacer(Modifier.height(4.dp))
+                    Text(errorText, style = MaterialTheme.typography.bodySmall, color = ElvoraColors.TextPrimary)
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(
+                        onClick = { lastErrorBanner = null },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Text("Dismiss", color = ElvoraColors.ForestGlow)
+                    }
+                }
+            }
+        }
+
+        // Google Account Connection Card
         item {
-            ElvoraCard(borderColor = if (cloudState.isSignedIn) ElvoraColors.ForestBright.copy(alpha = 0.45f) else ElvoraColors.BorderSubtle) {
+            ElvoraCard(
+                borderColor = if (cloudState.isSignedIn) ElvoraColors.ForestBright.copy(alpha = 0.45f) else ElvoraColors.BorderSubtle,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -236,12 +454,12 @@ fun CloudBackupScreen(
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(
-                                if (cloudState.isSignedIn) cloudState.displayName.ifBlank { "Google Account" } else "Not signed in",
+                                if (cloudState.isSignedIn) cloudState.displayName.ifBlank { "Google Account" } else "Not connected",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = ElvoraColors.TextPrimary,
                             )
                             Text(
-                                if (cloudState.isSignedIn) cloudState.signedInEmail else "Core app works 100% offline without sign-in",
+                                if (cloudState.isSignedIn) cloudState.signedInEmail else "Tap below to choose a Google account",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ElvoraColors.TextSecondary,
                             )
@@ -255,54 +473,57 @@ fun CloudBackupScreen(
 
                 Spacer(Modifier.height(14.dp))
                 if (cloudState.isSignedIn) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                authManager.signOut()
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { launchAccountPicker(cloudState.signedInEmail) },
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Switch Account", color = ElvoraColors.ForestGlow)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val disconnectedEmail = cloudState.signedInEmail
+                                clearPendingConsentState()
+                                lastLoadedEmail = null
                                 cloudPrefs.clearAccount()
                                 CloudBackupWorker.cancel(context)
                                 backups = emptyList()
-                                onMessage("Signed out of Google", false)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Sign Out", color = ElvoraColors.RedAlert)
+                                scope.launch {
+                                    isBusy = true
+                                    try {
+                                        val revokeRes = authManager.revokeDriveAccess(disconnectedEmail)
+                                        if (revokeRes.isSuccess) {
+                                            onMessage("Google Drive disconnected and access revoked", false)
+                                        } else {
+                                            onMessage("Google Drive disconnected locally (revoke online if needed)", false)
+                                        }
+                                    } finally {
+                                        isBusy = false
+                                    }
+                                }
+                            },
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Disconnect Google Drive", color = ElvoraColors.RedAlert)
+                        }
                     }
                 } else {
                     Button(
-                        onClick = {
-                            val act = activity
-                            if (act == null) {
-                                onMessage("Activity unavailable for Google Sign-In.", true)
-                                return@Button
-                            }
-                            scope.launch {
-                                isBusy = true
-                                val res = authManager.signIn(act, cloudPrefs.effectiveWebClientId())
-                                isBusy = false
-                                res.onSuccess { account ->
-                                    cloudPrefs.saveSignedInAccount(account.email, account.displayName)
-                                    onMessage("Signed in as ${account.email}", false)
-                                    triggerDriveAction(PendingDriveAction.LIST)
-                                }.onFailure { err ->
-                                    onMessage(err.message ?: "Google Sign-In failed", true)
-                                    if (cloudPrefs.effectiveWebClientId().isBlank()) showSetup = true
-                                }
-                            }
-                        },
+                        onClick = { launchAccountPicker() },
                         enabled = !isBusy,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = ElvoraColors.ForestPrimary),
                     ) {
                         if (isBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                        else Text("Sign in with Google")
+                        else Text("Connect Google Drive")
                     }
                 }
             }
         }
 
-        // Cloud Backup Controls
+        // Drive Backup Controls
         if (cloudState.isSignedIn) {
             item {
                 ElvoraCard {
@@ -318,6 +539,24 @@ fun CloudBackupScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ElvoraColors.TextSecondary,
                             )
+                            when (cloudState.backupStatus) {
+                                BackupRunStatus.RUNNING -> Text(
+                                    "Backup in progress...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ElvoraColors.ForestGlow,
+                                )
+                                BackupRunStatus.NEEDS_REAUTH -> Text(
+                                    "Reauthorization needed — tap Backup Now to reconnect.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ElvoraColors.AmberWarning,
+                                )
+                                BackupRunStatus.FAILED -> Text(
+                                    cloudState.lastBackupError.ifBlank { "Last backup attempt failed." },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ElvoraColors.RedAlert,
+                                )
+                                BackupRunStatus.IDLE, BackupRunStatus.SUCCEEDED -> Unit
+                            }
                         }
                         if (cloudState.lastBackupMillis > 0L) {
                             Icon(Icons.Outlined.CloudDone, null, tint = ElvoraColors.ForestBright)
@@ -325,7 +564,7 @@ fun CloudBackupScreen(
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(
                             onClick = { triggerDriveAction(PendingDriveAction.UPLOAD) },
                             enabled = !isBusy,
@@ -334,7 +573,7 @@ fun CloudBackupScreen(
                         ) {
                             Icon(Icons.Outlined.CloudUpload, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Back Up Now")
+                            Text("Backup Now")
                         }
                         OutlinedButton(
                             onClick = { triggerDriveAction(PendingDriveAction.LIST) },
@@ -342,6 +581,23 @@ fun CloudBackupScreen(
                         ) {
                             Icon(Icons.Outlined.Refresh, "Refresh", tint = ElvoraColors.ForestGlow, modifier = Modifier.size(18.dp))
                         }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val latest = backups.firstOrNull()
+                            if (latest != null) {
+                                restoreTarget = latest
+                            } else {
+                                triggerDriveAction(PendingDriveAction.RESTORE_LATEST)
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Outlined.Restore, null, tint = ElvoraColors.ForestGlow, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Restore Backup", color = ElvoraColors.ForestGlow)
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -368,6 +624,20 @@ fun CloudBackupScreen(
                             },
                         )
                     }
+                    if (cloudState.autoBackupEnabled) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Auto-backup retention", style = MaterialTheme.typography.bodySmall, color = ElvoraColors.TextSecondary)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(10, 30, 60).forEach { count ->
+                                FilterChip(
+                                    selected = cloudState.retentionCount == count,
+                                    onClick = { cloudPrefs.setRetentionCount(count) },
+                                    label = { Text("Keep $count") },
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -389,7 +659,7 @@ fun CloudBackupScreen(
                 item {
                     ElvoraCard {
                         Text(
-                            "No Drive backups found yet. Tap \"Back Up Now\" to save an encrypted-in-transit JSON snapshot to your private Drive appDataFolder.",
+                            "No Drive backups found yet. Tap \"Backup Now\" to store your farm data in your private Google Drive appDataFolder.",
                             style = MaterialTheme.typography.bodySmall,
                             color = ElvoraColors.TextSecondary,
                         )
@@ -406,7 +676,7 @@ fun CloudBackupScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(file.name, style = MaterialTheme.typography.titleSmall, color = ElvoraColors.TextPrimary)
                                 Text(
-                                    "${file.modifiedTime.replace('T', ' ').take(16)}  •  ${formatBytes(file.sizeBytes)}",
+                                    "${formatDriveTimestamp(file.modifiedTime)}  •  ${formatBytes(file.sizeBytes)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ElvoraColors.TextSecondary,
                                 )
@@ -425,45 +695,16 @@ fun CloudBackupScreen(
             }
         }
 
-        // Google Cloud Console Setup Card (No hardcoded secrets!)
+        // Privacy info card (replaces confusing Web Client ID gate)
         item {
             ElvoraCard(containerColor = ElvoraColors.SurfaceElevated) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("OAuth 2.0 Setup (Web Client ID)", style = MaterialTheme.typography.titleSmall, color = ElvoraColors.TextPrimary)
-                    IconButton(onClick = { showSetup = !showSetup }) {
-                        Icon(if (showSetup) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = ElvoraColors.TextSecondary)
-                    }
-                }
-                AnimatedVisibility(visible = showSetup) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "For security, no OAuth Client ID is hardcoded. To enable Google Sign-In & Drive backup:\n" +
-                                "1. Create a project in Google Cloud Console & enable Google Drive API.\n" +
-                                "2. Add an Android OAuth client for package com.elvora.farmmanager with your APK SHA-1.\n" +
-                                "3. Add a Web application OAuth client and paste its Client ID below (or in strings.xml → google_web_client_id).\n" +
-                                "4. Add scope .../auth/drive.appdata on the OAuth consent screen.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ElvoraColors.TextSecondary,
-                        )
-                        ElvoraTextField(
-                            value = clientIdInput,
-                            onValueChange = { clientIdInput = it },
-                            label = "OAuth 2.0 Web Client ID",
-                            placeholder = "123456-abcdef.apps.googleusercontent.com",
-                        )
-                        Button(
-                            onClick = {
-                                cloudPrefs.saveWebClientId(clientIdInput)
-                                onMessage("Google Web Client ID saved", false)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = ElvoraColors.ForestPrimary),
-                        ) { Text("Save Client ID") }
-                    }
-                }
+                Text("Privacy & Storage", style = MaterialTheme.typography.titleSmall, color = ElvoraColors.TextPrimary)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Backups are stored only in Elvora's hidden Google Drive appDataFolder — this app cannot view or modify your personal Drive files. Core features and local JSON backup work 100% offline without connecting Google.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ElvoraColors.TextSecondary,
+                )
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
@@ -477,7 +718,7 @@ fun CloudBackupScreen(
             destructive = true,
             onConfirm = {
                 restoreTarget = null
-                triggerDriveAction(PendingDriveAction.RESTORE, target)
+                triggerDriveAction(PendingDriveAction.RESTORE, file = target)
             },
             onDismiss = { restoreTarget = null },
         )
@@ -491,7 +732,7 @@ fun CloudBackupScreen(
             destructive = true,
             onConfirm = {
                 deleteTarget = null
-                triggerDriveAction(PendingDriveAction.DELETE, target)
+                triggerDriveAction(PendingDriveAction.DELETE, file = target)
             },
             onDismiss = { deleteTarget = null },
         )
@@ -507,8 +748,17 @@ private fun formatBytes(bytes: Long): String = when {
 private fun formatMillis(millis: Long): String =
     SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.ENGLISH).format(Date(millis))
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
+internal fun formatDriveTimestamp(
+    isoTimestamp: String,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    if (isoTimestamp.isBlank()) return "Unknown date"
+    return runCatching {
+        val instant = Instant.parse(isoTimestamp.trim())
+        DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Locale.ENGLISH)
+            .withZone(zoneId)
+            .format(instant)
+    }.getOrElse {
+        isoTimestamp.replace('T', ' ').take(16)
+    }
 }

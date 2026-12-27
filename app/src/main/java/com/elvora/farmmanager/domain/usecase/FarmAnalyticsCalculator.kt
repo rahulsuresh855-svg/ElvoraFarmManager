@@ -104,15 +104,24 @@ object FarmAnalyticsCalculator {
     ): FinancialSnapshot {
         val activeSales = sales.filter { it.status != SaleStatus.CANCELLED.name }
         val activeSaleIds = activeSales.map { it.id }.toSet()
+        val cancelledSaleIds = allActiveReceivablesSales
+            .filter { it.status == SaleStatus.CANCELLED.name }
+            .map { it.id }
+            .toSet()
 
         val grossSalesPaise = activeSales.sumOf { it.totalPaise }
         val customerReturnPaise = returns
-            .filter { it.type == ReturnType.CUSTOMER_RETURN.name }
+            .filter {
+                it.type == ReturnType.CUSTOMER_RETURN.name &&
+                    (it.saleId == null || it.saleId !in cancelledSaleIds)
+            }
             .sumOf { it.refundAmountPaise }
         val netRevenuePaise = (grossSalesPaise - customerReturnPaise).coerceAtLeast(0L)
 
-        // Strict cash-flow accounting: sum only actual Payment records, never credit invoice totals.
-        val cashCollectedPaise = payments.sumOf { it.amountPaise }
+        // Strict cash-flow accounting: sum only actual Payment records for non-cancelled sales.
+        val cashCollectedPaise = payments
+            .filter { it.saleId == null || it.saleId !in cancelledSaleIds }
+            .sumOf { it.amountPaise }
 
         val totalExpensesPaise = expenses.sumOf { it.amountPaise }
         val netOperatingProfitPaise = netRevenuePaise - totalExpensesPaise
@@ -127,7 +136,10 @@ object FarmAnalyticsCalculator {
         val activeItems = saleItems.filter { it.saleId in activeSaleIds }
         val grossSoldGrams = activeItems.sumOf { it.totalWeightGrams }
         val returnedWeightGrams = returns
-            .filter { it.type == ReturnType.CUSTOMER_RETURN.name }
+            .filter {
+                it.type == ReturnType.CUSTOMER_RETURN.name &&
+                    (it.saleId == null || it.saleId !in cancelledSaleIds)
+            }
             .sumOf { it.quantityWeightGrams }
         val soldNetGrams = (grossSoldGrams - returnedWeightGrams).coerceAtLeast(0L)
 
@@ -203,13 +215,19 @@ object FarmAnalyticsCalculator {
         farmCostPerKgPaise: Long,
     ): List<CustomerProfitability> {
         val activeSales = sales.filter { it.status != SaleStatus.CANCELLED.name }
+        val activeSaleIds = activeSales.map { it.id }.toSet()
         val itemsBySale = saleItems.groupBy { it.saleId }
         return customers.map { customer ->
             val custSales = activeSales.filter { it.customerId == customer.id }
             val custReturns = returns.filter {
-                it.customerId == customer.id && it.type == ReturnType.CUSTOMER_RETURN.name
+                it.customerId == customer.id &&
+                    it.type == ReturnType.CUSTOMER_RETURN.name &&
+                    (it.saleId == null || it.saleId in activeSaleIds)
             }
-            val custPayments = payments.filter { it.customerId == customer.id }
+            val custPayments = payments.filter {
+                it.customerId == customer.id &&
+                    (it.saleId == null || it.saleId in activeSaleIds)
+            }
 
             val grossPurchases = custSales.sumOf { it.totalPaise }
             val returnAmount = custReturns.sumOf { it.refundAmountPaise }
@@ -289,8 +307,12 @@ object FarmAnalyticsCalculator {
     ): StockReconciliationSummary {
         val harvested = harvests.sumOf { it.totalWeightGrams }
         val soldGross = saleItems.filter { it.saleId in activeSaleIds }.sumOf { it.totalWeightGrams }
-        val customerReturned = returns.filter { it.type == ReturnType.CUSTOMER_RETURN.name }.sumOf { it.quantityWeightGrams }
-        val restockedReturned = returns.filter { it.type == ReturnType.CUSTOMER_RETURN.name && it.restockToInventory }.sumOf { it.quantityWeightGrams }
+        val activeCustomerReturns = returns.filter {
+            it.type == ReturnType.CUSTOMER_RETURN.name &&
+                (it.saleId == null || it.saleId in activeSaleIds)
+        }
+        val customerReturned = activeCustomerReturns.sumOf { it.quantityWeightGrams }
+        val restockedReturned = activeCustomerReturns.filter { it.restockToInventory }.sumOf { it.quantityWeightGrams }
         val wastage = returns.filter {
             it.type == ReturnType.SPOILED.name || it.type == ReturnType.CONTAMINATED_PRODUCTION.name
         }.sumOf { it.quantityWeightGrams }

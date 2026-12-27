@@ -12,4 +12,9 @@
 .cxx/
 *.keystore
 *.jks
+*.p12
+*.pk8
+*.pem
+keystore.properties
+signing.properties
 google-services.json

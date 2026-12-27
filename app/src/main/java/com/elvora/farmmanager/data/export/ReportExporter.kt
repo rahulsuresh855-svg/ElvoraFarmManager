@@ -183,7 +183,6 @@ object ReportExporter {
         reportType: ReportType,
         customerForLedger: CustomerEntity? = null,
     ): ExcelSheetData {
-        val today = DateUtils.todayEpochDay()
         return when (reportType) {
             ReportType.DAILY_PRODUCTION -> ExcelSheetData(
                 name = "Daily Production",
@@ -337,27 +336,49 @@ object ReportExporter {
                         if (isMushroom) "kg" else item.unit.lowercase(),
                         if (isMushroom) WeightUtils.gramsToKgDouble(item.lowStockThresholdScaled) else WeightUtils.scaledToDouble(item.lowStockThresholdScaled),
                         MoneyUtils.paiseToRupeesDouble(item.unitCostPaise),
-                        DateUtils.formatIso(today),
+                        DateUtils.formatIso(DateUtils.millisToDate(item.updatedAt)),
                     )
                 },
             )
         }
     }
 
+    private val dangerousCsvPrefixChars = setOf('=', '+', '-', '@', '\t', '\r')
+    private val safeCsvNumberPattern = Regex("^-?\\d+(\\.\\d+)?$")
+
     private fun writeCsv(sheet: ExcelSheetData, file: File) {
         val sb = StringBuilder()
-        sb.appendLine(sheet.headers.joinToString(",") { csvEscape(it) })
+        sb.appendLine(sheet.headers.joinToString(",") { csvEscape(it, preserveNumeric = false) })
         sheet.rows.forEach { row ->
-            sb.appendLine(row.joinToString(",") { csvEscape(it?.toString().orEmpty()) })
+            sb.appendLine(
+                row.joinToString(",") { cell ->
+                    csvEscape(cell?.toString().orEmpty(), preserveNumeric = cell is Number)
+                },
+            )
         }
         file.writeText(sb.toString(), Charsets.UTF_8)
     }
 
-    private fun csvEscape(value: String): String {
-        return if (value.contains(',') || value.contains('"') || value.contains('\n')) {
-            "\"${value.replace("\"", "\"\"")}\""
+    internal fun csvEscape(value: String, preserveNumeric: Boolean = false): String {
+        val firstNonSpace = value.trimStart().firstOrNull()
+        val startsDangerous = value.isNotEmpty() && (
+            value[0] in dangerousCsvPrefixChars ||
+                firstNonSpace in dangerousCsvPrefixChars
+            )
+        val neutralized = if (startsDangerous && !(preserveNumeric && safeCsvNumberPattern.matches(value))) {
+            "'$value"
         } else {
             value
+        }
+        return if (
+            neutralized.contains(',') ||
+            neutralized.contains('"') ||
+            neutralized.contains('\n') ||
+            neutralized.contains('\r')
+        ) {
+            "\"${neutralized.replace("\"", "\"\"")}\""
+        } else {
+            neutralized
         }
     }
 

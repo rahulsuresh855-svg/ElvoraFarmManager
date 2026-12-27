@@ -29,12 +29,15 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -56,7 +59,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.elvora.farmmanager.ElvoraApplication
 import com.elvora.farmmanager.core.util.MoneyUtils
 import com.elvora.farmmanager.data.ai.AiAdvisorEngine
 import com.elvora.farmmanager.data.backup.BackupManager
@@ -148,7 +154,7 @@ fun MoreScreen(
             MoreMenuRow(
                 icon = Icons.Outlined.CloudUpload,
                 title = "Google Account & Backup",
-                subtitle = if (signedInEmail.isNotBlank()) "Signed in: $signedInEmail" else "Sign in with Google Drive appDataFolder backup",
+                subtitle = if (signedInEmail.isNotBlank()) "Connected: $signedInEmail" else "Connect Google account for Drive backup",
                 accent = ElvoraColors.BlueInfo,
                 onClick = onOpenCloudBackup,
             )
@@ -254,7 +260,15 @@ fun AiAdvisorScreen(
     var aiNarrative by remember { mutableStateOf<String?>(null) }
     var aiError by remember { mutableStateOf<String?>(null) }
     var isLoadingAi by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val secureStore = remember(context) {
+        (context.applicationContext as? ElvoraApplication)?.secureCredentialStore
+    }
+    val effectiveApiKey = remember(state.settings.aiApiKey, state.settings.updatedAt) {
+        secureStore?.getAiApiKey().orEmpty().ifBlank { state.settings.aiApiKey }
+    }
+    val hasApiKey = effectiveApiKey.isNotBlank()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -275,8 +289,8 @@ fun AiAdvisorScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Optional Cloud AI Summary", style = MaterialTheme.typography.titleSmall, color = ElvoraColors.TextPrimary)
                     StatusChip(
-                        if (state.settings.aiApiKey.isNotBlank()) "Key Configured" else "Offline Mode",
-                        if (state.settings.aiApiKey.isNotBlank()) ElvoraColors.ForestBright else ElvoraColors.BlueInfo,
+                        if (hasApiKey) "Key Configured" else "Offline Mode",
+                        if (hasApiKey) ElvoraColors.ForestBright else ElvoraColors.BlueInfo,
                     )
                 }
                 Spacer(Modifier.height(4.dp))
@@ -289,13 +303,13 @@ fun AiAdvisorScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            if (state.settings.aiApiKey.isBlank()) {
+                            if (!hasApiKey) {
                                 onOpenSettings()
                             } else {
                                 scope.launch {
                                     isLoadingAi = true
                                     aiError = null
-                                    val res = AiAdvisorEngine.generateOptionalAiNarrative(state)
+                                    val res = AiAdvisorEngine.generateOptionalAiNarrative(state, apiKeyOverride = effectiveApiKey)
                                     res.onSuccess { aiNarrative = it }.onFailure { aiError = it.message }
                                     isLoadingAi = false
                                 }
@@ -305,7 +319,7 @@ fun AiAdvisorScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = ElvoraColors.ForestPrimary),
                     ) {
                         if (isLoadingAi) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                        else Text(if (state.settings.aiApiKey.isNotBlank()) "Generate AI Summary" else "Configure API Key")
+                        else Text(if (hasApiKey) "Generate AI Summary" else "Configure API Key")
                     }
                 }
                 if (aiError != null) {
@@ -488,6 +502,9 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val secureStore = remember(context) {
+        (context.applicationContext as? ElvoraApplication)?.secureCredentialStore
+    }
     val s = state.settings
 
     var farmName by remember(s.updatedAt) { mutableStateOf(s.farmName) }
@@ -501,7 +518,10 @@ fun SettingsScreen(
     var allowNegative by remember(s.updatedAt) { mutableStateOf(s.allowNegativeInventory) }
     var lowStockAlerts by remember(s.updatedAt) { mutableStateOf(s.lowStockNotificationsEnabled) }
     var harvestReminder by remember(s.updatedAt) { mutableStateOf(s.harvestReminderEnabled) }
-    var aiKey by remember(s.updatedAt) { mutableStateOf(s.aiApiKey) }
+    var aiKey by remember(s.updatedAt) {
+        mutableStateOf(secureStore?.getAiApiKey().orEmpty().ifBlank { s.aiApiKey })
+    }
+    var showAiKey by remember { mutableStateOf(false) }
     var aiEndpoint by remember(s.updatedAt) { mutableStateOf(s.aiEndpoint) }
     var aiModel by remember(s.updatedAt) { mutableStateOf(s.aiModel) }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -569,9 +589,24 @@ fun SettingsScreen(
         item {
             ElvoraCard {
                 Text("Optional AI Advisor API", style = MaterialTheme.typography.titleMedium, color = ElvoraColors.TextPrimary)
-                Text("Leave blank to keep 100% offline local analytics.", style = MaterialTheme.typography.bodySmall, color = ElvoraColors.TextSecondary)
+                Text("Leave blank to keep 100% offline local analytics. Stored encrypted on this device and never exported in backups.", style = MaterialTheme.typography.bodySmall, color = ElvoraColors.TextSecondary)
                 Spacer(Modifier.height(8.dp))
-                ElvoraTextField(aiKey, { aiKey = it }, "API Key (optional)")
+                ElvoraTextField(
+                    value = aiKey,
+                    onValueChange = { aiKey = it },
+                    label = "API Key (optional)",
+                    keyboardType = KeyboardType.Password,
+                    visualTransformation = if (showAiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showAiKey = !showAiKey }) {
+                            Icon(
+                                imageVector = if (showAiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showAiKey) "Hide API key" else "Show API key",
+                                tint = ElvoraColors.TextSecondary,
+                            )
+                        }
+                    },
+                )
                 Spacer(Modifier.height(8.dp))
                 ElvoraTextField(aiEndpoint, { aiEndpoint = it }, "Endpoint URL (default OpenAI-compatible)")
                 Spacer(Modifier.height(8.dp))
@@ -582,6 +617,13 @@ fun SettingsScreen(
         item {
             Button(
                 onClick = {
+                    val trimmedKey = aiKey.trim()
+                    if (secureStore != null) {
+                        val saved = secureStore.saveAiApiKey(trimmedKey)
+                        if (!saved && trimmedKey.isNotEmpty()) {
+                            onMessage("Could not store API key securely in Android Keystore.", true)
+                        }
+                    }
                     val updated = s.copy(
                         farmName = farmName.trim().ifBlank { "Elvora Oyster Mushroom Farm" },
                         ownerName = ownerName.trim(),
@@ -594,7 +636,8 @@ fun SettingsScreen(
                         allowNegativeInventory = allowNegative,
                         lowStockNotificationsEnabled = lowStockAlerts,
                         harvestReminderEnabled = harvestReminder,
-                        aiApiKey = aiKey.trim(),
+                        // Never persist plaintext API keys into Room or portable backups.
+                        aiApiKey = "",
                         aiEndpoint = aiEndpoint.trim(),
                         aiModel = aiModel.trim(),
                     )

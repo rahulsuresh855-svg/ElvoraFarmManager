@@ -92,6 +92,11 @@ class FarmRepository(
     }
 
     suspend fun saveProduct(product: ProductEntity): Long = db.withTransaction {
+        require(product.name.isNotBlank()) { "Product name is required." }
+        require(product.packWeightGrams > 0L) { "Pack weight must be greater than zero." }
+        require(product.pricePerKgPaise >= 0L && product.pricePerPackPaise >= 0L && product.pricePerGramPaise >= 0L) {
+            "Product prices cannot be negative."
+        }
         if (product.id == 0L) {
             val id = productDao.insert(product.copy(createdAt = DateUtils.nowMillis(), updatedAt = DateUtils.nowMillis()))
             // Create matching finished mushroom inventory slot
@@ -120,6 +125,8 @@ class FarmRepository(
 
     // region Customers
     suspend fun saveCustomer(customer: CustomerEntity): Long {
+        require(customer.name.isNotBlank()) { "Customer name is required." }
+        require(customer.creditLimitPaise >= 0L) { "Credit limit cannot be negative." }
         val now = DateUtils.nowMillis()
         return if (customer.id == 0L) {
             customerDao.insert(customer.copy(createdAt = now, updatedAt = now))
@@ -159,6 +166,10 @@ class FarmRepository(
         notes: String,
         deductEmptyBagsFromInventory: Boolean = false,
     ): Long = db.withTransaction {
+        require(totalBags > 0) { "Total bags must be greater than zero." }
+        require(spawnCostPaise >= 0L && substrateCostPaise >= 0L && otherCostPaise >= 0L) {
+            "Batch costs cannot be negative."
+        }
         val code = generateNextBatchCode()
         val qrPayload = buildBatchQrPayload(code, variety, totalBags, inoculationDate)
         val batch = ProductionBatchEntity(
@@ -217,9 +228,12 @@ class FarmRepository(
         disposedCount: Int,
         notes: String,
     ) = db.withTransaction {
+        require(contaminatedCount >= 0 && disposedCount >= 0) {
+            "Bag counts cannot be negative."
+        }
         val batch = batchDao.getById(batchId) ?: return@withTransaction
-        val newContam = batch.contaminatedBags + contaminatedCount.coerceAtLeast(0)
-        val newDisposed = batch.disposedBags + disposedCount.coerceAtLeast(0)
+        val newContam = (batch.contaminatedBags + contaminatedCount).coerceAtMost(batch.totalBags)
+        val newDisposed = (batch.disposedBags + disposedCount).coerceAtMost(batch.totalBags)
         val newActive = (batch.totalBags - newDisposed).coerceAtLeast(0)
         val newStatus = if (newActive == 0) BatchStatus.DISPOSED.name else batch.status
         val combinedNotes = listOf(batch.notes, notes.takeIf { it.isNotBlank() }?.let { "[${DateUtils.formatDate(DateUtils.todayEpochDay())}] $it" })
@@ -293,6 +307,14 @@ class FarmRepository(
         flushNumber: Int,
         notes: String,
     ): Long = db.withTransaction {
+        require(gradeAGrams >= 0L && gradeBGrams >= 0L && gradeCGrams >= 0L) {
+            "Harvest grade weights cannot be negative."
+        }
+        require(contaminatedGrams >= 0L && spoiledGrams >= 0L) {
+            "Contaminated and spoiled weights cannot be negative."
+        }
+        require(bagsHarvested >= 0) { "Bags harvested cannot be negative." }
+        require(flushNumber >= 1) { "Flush number must be at least 1." }
         val totalSalableGrams = gradeAGrams + gradeBGrams + gradeCGrams
         require(totalSalableGrams > 0L || contaminatedGrams > 0L || spoiledGrams > 0L) {
             "Harvest weight must be greater than zero."
@@ -425,9 +447,17 @@ class FarmRepository(
         notes: String,
     ): Long = db.withTransaction {
         require(draftItems.isNotEmpty()) { "Add at least one item to create a sale." }
+        require(invoiceDiscountPaise >= 0L) { "Invoice discount cannot be negative." }
+        require(paidPaise >= 0L) { "Paid amount cannot be negative." }
         val settings = getSettings()
 
         val computedItems = draftItems.map { draft ->
+            require(draft.quantity.isFinite() && draft.quantity > 0.0 && draft.quantity <= 1_000_000.0) {
+                "Item quantity must be a valid positive number."
+            }
+            require(draft.unitPricePaise >= 0L) { "Item unit price cannot be negative." }
+            require(draft.packWeightGrams > 0L) { "Item pack weight must be greater than zero." }
+            require(draft.lineDiscountPaise >= 0L) { "Item discount cannot be negative." }
             val unit = SaleUnit.fromName(draft.unit)
             val totalWeightGrams = WeightUtils.toGrams(draft.quantity, unit, draft.packWeightGrams)
             val lineSub = MoneyUtils.multiply(draft.unitPricePaise, draft.quantity)
@@ -454,7 +484,12 @@ class FarmRepository(
         val subtotalPaise = computedItems.sumOf { it.second.third }
         val effectiveDiscount = invoiceDiscountPaise.coerceIn(0L, subtotalPaise)
         val totalPaise = (subtotalPaise - effectiveDiscount).coerceAtLeast(0L)
-        val effectivePaid = if (paymentMethod == PaymentMethod.CREDIT) 0L else paidPaise.coerceIn(0L, totalPaise)
+        if (paymentMethod != PaymentMethod.CREDIT) {
+            require(paidPaise <= totalPaise) {
+                "Paid amount exceeds invoice total (${MoneyUtils.formatInr(totalPaise)})."
+            }
+        }
+        val effectivePaid = if (paymentMethod == PaymentMethod.CREDIT) 0L else paidPaise
         val outstandingPaise = (totalPaise - effectivePaid).coerceAtLeast(0L)
         val status = when {
             outstandingPaise == 0L -> SaleStatus.PAID
@@ -538,8 +573,17 @@ class FarmRepository(
         notes: String,
     ) = db.withTransaction {
         require(amountPaise > 0L) { "Payment amount must be greater than zero." }
-        val sale = saleDao.getById(saleId) ?: return@withTransaction
-        val applied = amountPaise.coerceAtMost(sale.outstandingPaise)
+        val sale = saleDao.getById(saleId) ?: throw IllegalArgumentException("Invoice not found.")
+        check(sale.status != SaleStatus.CANCELLED.name) {
+            "Cannot record a payment for a cancelled invoice."
+        }
+        check(sale.outstandingPaise > 0L) {
+            "This invoice is already fully settled."
+        }
+        require(amountPaise <= sale.outstandingPaise) {
+            "Payment exceeds remaining balance (${MoneyUtils.formatInr(sale.outstandingPaise)})."
+        }
+        val applied = amountPaise
         saleDao.insertPayment(
             PaymentEntity(
                 saleId = saleId,
@@ -600,6 +644,7 @@ class FarmRepository(
 
     // region Expenses
     suspend fun saveExpense(expense: ExpenseEntity): Long {
+        require(expense.amountPaise > 0L) { "Expense amount must be greater than zero." }
         val now = DateUtils.nowMillis()
         return if (expense.id == 0L) {
             expenseDao.insert(expense.copy(createdAt = now, updatedAt = now))
@@ -616,6 +661,8 @@ class FarmRepository(
 
     // region Inventory
     suspend fun saveInventoryItem(item: InventoryItemEntity): Long {
+        require(item.lowStockThresholdScaled >= 0L) { "Low stock threshold cannot be negative." }
+        require(item.unitCostPaise >= 0L) { "Unit cost cannot be negative." }
         val now = DateUtils.nowMillis()
         return if (item.id == 0L) {
             inventoryDao.insertItem(item.copy(updatedAt = now))
@@ -633,6 +680,7 @@ class FarmRepository(
         unitCostPaise: Long = 0L,
         notes: String = "",
     ) = db.withTransaction {
+        require(unitCostPaise >= 0L) { "Unit cost cannot be negative." }
         val item = inventoryDao.getItemById(itemId) ?: return@withTransaction
         val settings = getSettings()
         applyInventoryDeltaInternal(
@@ -720,14 +768,60 @@ class FarmRepository(
         reason: String,
         notes: String,
     ): Long = db.withTransaction {
+        require(quantityWeightGrams >= 0L && unitCountScaled >= 0L && refundAmountPaise >= 0L) {
+            "Return quantities and refund amount cannot be negative."
+        }
+        require(quantityWeightGrams > 0L || unitCountScaled > 0L) {
+            "Enter a positive return weight or unit count."
+        }
         val settings = getSettings()
+
+        // Validate linked sale & item invariants before mutating database
+        val linkedSale = if (type == ReturnType.CUSTOMER_RETURN && saleId != null) {
+            val sale = saleDao.getById(saleId) ?: throw IllegalArgumentException("Linked invoice not found.")
+            check(sale.status != SaleStatus.CANCELLED.name) {
+                "Cannot record a return for a cancelled invoice."
+            }
+            if (customerId != null) {
+                require(customerId == sale.customerId) {
+                    "Selected customer does not match the linked invoice."
+                }
+            }
+            require(refundAmountPaise <= sale.totalPaise) {
+                "Refund amount cannot exceed invoice total (${MoneyUtils.formatInr(sale.totalPaise)})."
+            }
+            sale
+        } else {
+            null
+        }
+        val linkedSaleItem = if (type == ReturnType.CUSTOMER_RETURN && saleItemId != null) {
+            val item = saleDao.getItemById(saleItemId) ?: throw IllegalArgumentException("Linked invoice item not found.")
+            if (linkedSale != null) {
+                require(item.saleId == linkedSale.id) {
+                    "Selected line item does not belong to the linked invoice."
+                }
+            }
+            require(item.returnedWeightGrams + quantityWeightGrams <= item.totalWeightGrams) {
+                "Returned weight exceeds sold item weight."
+            }
+            item
+        } else {
+            null
+        }
+
+        val effectiveCustomerId = if (type == ReturnType.CUSTOMER_RETURN && linkedSale != null) {
+            linkedSale.customerId
+        } else {
+            customerId
+        }
+
         val returnId = returnDao.insert(
             ProductReturnEntity(
                 returnDate = returnDate,
                 type = type.name,
                 saleId = saleId,
                 saleItemId = saleItemId,
-                customerId = customerId,
+                customerId = effectiveCustomerId,
                 batchId = batchId,
                 inventoryItemId = inventoryItemId,
                 quantityWeightGrams = quantityWeightGrams,
@@ -740,23 +834,24 @@ class FarmRepository(
         )
 
         // Update linked sale item returned weight and reduce outstanding balance if credit
-        if (type == ReturnType.CUSTOMER_RETURN && saleItemId != null) {
-            saleDao.getItemById(saleItemId)?.let { item ->
-                saleDao.updateItem(item.copy(returnedWeightGrams = item.returnedWeightGrams + quantityWeightGrams))
-            }
+        if (linkedSaleItem != null) {
+            saleDao.updateItem(linkedSaleItem.copy(returnedWeightGrams = linkedSaleItem.returnedWeightGrams + quantityWeightGrams))
         }
-        if (type == ReturnType.CUSTOMER_RETURN && saleId != null && refundAmountPaise > 0L) {
-            saleDao.getById(saleId)?.let { sale ->
-                val newOutstanding = (sale.outstandingPaise - refundAmountPaise).coerceAtLeast(0L)
-                val newStatus = if (newOutstanding == 0L) SaleStatus.PAID.name else sale.status
-                saleDao.updateSale(
-                    sale.copy(
-                        outstandingPaise = newOutstanding,
-                        status = newStatus,
-                        updatedAt = DateUtils.nowMillis(),
-                    ),
-                )
+        if (linkedSale != null && refundAmountPaise > 0L) {
+            val newOutstanding = (linkedSale.outstandingPaise - refundAmountPaise).coerceAtLeast(0L)
+            // Never mark a zero-cash-paid credit invoice as PAID solely because of a return.
+            val newStatus = when {
+                newOutstanding == 0L && linkedSale.paidPaise > 0L -> SaleStatus.PAID.name
+                newOutstanding == 0L -> SaleStatus.CREDIT.name
+                else -> linkedSale.status
             }
+            saleDao.updateSale(
+                linkedSale.copy(
+                    outstandingPaise = newOutstanding,
+                    status = newStatus,
+                    updatedAt = DateUtils.nowMillis(),
+                ),
+            )
         }
 
         // Reconcile inventory automatically

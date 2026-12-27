@@ -1,8 +1,35 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.ksp)
 }
+
+val signingProps = Properties().apply {
+    val propsPath = System.getenv("ELVORA_SIGNING_PROPS")
+        ?.takeIf { it.isNotBlank() }
+        ?: rootProject.file("keystore.properties").absolutePath
+    val propsFile = file(propsPath)
+    if (propsFile.isFile) {
+        FileInputStream(propsFile).use(::load)
+    }
+}
+
+fun signingValue(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: signingProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseStorePath = signingValue("ELVORA_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = signingValue("ELVORA_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("ELVORA_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("ELVORA_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    file(releaseStorePath).isFile
 
 android {
     namespace = "com.elvora.farmmanager"
@@ -17,8 +44,8 @@ android {
         applicationId = "com.elvora.farmmanager"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -26,9 +53,27 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -92,9 +137,6 @@ dependencies {
 
     implementation(libs.zxing.core)
     implementation(libs.gson)
-    implementation(libs.androidx.credentials)
-    implementation(libs.androidx.credentials.play.services)
-    implementation(libs.google.identity.googleid)
     implementation(libs.play.services.auth)
     implementation(libs.kotlinx.coroutines.android)
 

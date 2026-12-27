@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.elvora.farmmanager.core.util.DateUtils
@@ -352,6 +353,8 @@ fun ElvoraTextField(
     suffix: String? = null,
     isError: Boolean = false,
     supportingText: String? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -360,6 +363,8 @@ fun ElvoraTextField(
         placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder, color = ElvoraColors.TextMuted) }) else null,
         prefix = if (prefix != null) ({ Text(prefix, color = ElvoraColors.TextSecondary) }) else null,
         suffix = if (suffix != null) ({ Text(suffix, color = ElvoraColors.TextSecondary) }) else null,
+        trailingIcon = trailingIcon,
+        visualTransformation = visualTransformation,
         isError = isError,
         supportingText = if (supportingText != null) ({ Text(supportingText) }) else null,
         singleLine = singleLine,
@@ -473,13 +478,13 @@ fun DatePickerField(
         }
     }
     if (showPicker) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = DateUtils.epochDayToMillis(epochDay))
+        val state = rememberDatePickerState(initialSelectedDateMillis = DateUtils.utcEpochDayToMillis(epochDay))
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        state.selectedDateMillis?.let { onDateSelected(DateUtils.millisToDate(it)) }
+                        state.selectedDateMillis?.let { onDateSelected(DateUtils.utcMillisToEpochDay(it)) }
                         showPicker = false
                     },
                 ) { Text("Select") }

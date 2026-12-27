@@ -1,5 +1,3 @@
 <resources>
     <string name="app_name">Elvora Farm Manager</string>
-    <!-- Optional: paste your Google Cloud OAuth 2.0 Web Client ID here, or configure it in-app under Google Account & Backup -->
-    <string name="google_web_client_id" translatable="false"></string>
 </resources>

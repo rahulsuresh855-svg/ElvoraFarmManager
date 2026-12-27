@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="elvora_cloud_backup_prefs.xml" />
+        <exclude domain="sharedpref" path="elvora_secure_credentials.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="elvora_cloud_backup_prefs.xml" />
+        <exclude domain="sharedpref" path="elvora_secure_credentials.xml" />
+    </device-transfer>
+</data-extraction-rules>

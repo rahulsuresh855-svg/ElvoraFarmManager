@@ -10,11 +10,13 @@ import kotlin.math.abs
  */
 object MoneyUtils {
 
-    fun toPaise(rupees: Double): Long =
-        BigDecimal.valueOf(rupees)
+    fun toPaise(rupees: Double): Long {
+        require(rupees.isFinite()) { "Amount must be a finite number." }
+        return BigDecimal.valueOf(rupees)
             .multiply(BigDecimal(100))
             .setScale(0, RoundingMode.HALF_UP)
             .longValueExact()
+    }
 
     fun parseRupeesToPaise(input: String): Long? {
         val cleaned = input.trim().replace(",", "").replace("₹", "").trim()
@@ -43,6 +45,21 @@ object MoneyUtils {
         }
     }
 
+    /** Safely parses a positive finite decimal quantity via BigDecimal (rejects NaN, Infinity, overflow). */
+    fun parsePositiveDecimal(input: String, maxValue: Double = 1_000_000.0): Double? {
+        val cleaned = input.trim().replace(",", "")
+        if (cleaned.isEmpty()) return null
+        return try {
+            val bd = BigDecimal(cleaned)
+            if (bd <= BigDecimal.ZERO) return null
+            if (bd > BigDecimal.valueOf(maxValue)) return null
+            val asDouble = bd.toDouble()
+            if (!asDouble.isFinite() || asDouble <= 0.0) null else asDouble
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun paiseToRupeesDouble(paise: Long): Double =
         BigDecimal.valueOf(paise)
             .divide(BigDecimal(100), 2, RoundingMode.HALF_UP)
@@ -54,11 +71,13 @@ object MoneyUtils {
     }
 
     /** Multiplies a unit price in paise by a decimal quantity using HALF_UP rounding. */
-    fun multiply(unitPricePaise: Long, quantity: Double): Long =
-        BigDecimal.valueOf(unitPricePaise)
+    fun multiply(unitPricePaise: Long, quantity: Double): Long {
+        require(quantity.isFinite()) { "Quantity must be a finite number." }
+        return BigDecimal.valueOf(unitPricePaise)
             .multiply(BigDecimal.valueOf(quantity))
             .setScale(0, RoundingMode.HALF_UP)
             .longValueExact()
+    }
 
     /** Computes cost per kg (paise) given total cost in paise and weight in grams. */
     fun costPerKgPaise(totalPaise: Long, weightGrams: Long): Long {

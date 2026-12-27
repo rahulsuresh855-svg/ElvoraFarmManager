@@ -113,9 +113,12 @@ fun CreateSaleSheet(
 
     val computedDrafts = lineItems.mapNotNull { line ->
         val prod = products.firstOrNull { it.id == line.productId } ?: defaultProduct ?: return@mapNotNull null
-        val qty = line.qtyStr.toDoubleOrNull() ?: return@mapNotNull null
+        val qty = MoneyUtils.parsePositiveDecimal(line.qtyStr) ?: return@mapNotNull null
         val price = MoneyUtils.parseRupeesToPaise(line.priceStr) ?: return@mapNotNull null
-        if (qty <= 0.0) return@mapNotNull null
+        if (prod.packWeightGrams <= 0L) return@mapNotNull null
+        val weightOk = runCatching { WeightUtils.toGrams(qty, line.unit, prod.packWeightGrams) }.isSuccess
+        val totalOk = runCatching { MoneyUtils.multiply(price, qty) }.isSuccess
+        if (!weightOk || !totalOk) return@mapNotNull null
         SaleItemDraft(
             productId = prod.id,
             productName = prod.name,
@@ -126,15 +129,22 @@ fun CreateSaleSheet(
         )
     }
 
-    val subtotalPaise = computedDrafts.sumOf { MoneyUtils.multiply(it.unitPricePaise, it.quantity) }
+    val subtotalPaise = computedDrafts.sumOf {
+        runCatching { MoneyUtils.multiply(it.unitPricePaise, it.quantity) }.getOrDefault(0L)
+    }
     val discountPaise = (MoneyUtils.parseRupeesToPaise(discountStr) ?: 0L).coerceAtMost(subtotalPaise)
     val totalPaise = (subtotalPaise - discountPaise).coerceAtLeast(0L)
     val totalWeightGrams = computedDrafts.sumOf {
-        WeightUtils.toGrams(it.quantity, SaleUnit.fromName(it.unit), it.packWeightGrams)
+        runCatching { WeightUtils.toGrams(it.quantity, SaleUnit.fromName(it.unit), it.packWeightGrams) }.getOrDefault(0L)
     }
+    val parsedPaidInputPaise = if (customPaidEdited) MoneyUtils.parseRupeesToPaise(paidStr) else null
+    val isPaidOverTotal = paymentMethod != PaymentMethod.CREDIT &&
+        customPaidEdited &&
+        parsedPaidInputPaise != null &&
+        parsedPaidInputPaise > totalPaise
     val effectivePaidPaise = when {
         paymentMethod == PaymentMethod.CREDIT -> 0L
-        customPaidEdited -> (MoneyUtils.parseRupeesToPaise(paidStr) ?: 0L).coerceAtMost(totalPaise)
+        customPaidEdited -> (parsedPaidInputPaise ?: 0L).coerceAtMost(totalPaise)
         else -> totalPaise
     }
     val outstandingPaise = (totalPaise - effectivePaidPaise).coerceAtLeast(0L)
@@ -364,6 +374,14 @@ fun CreateSaleSheet(
                         errorMsg = "Add at least one valid product line item."
                         return@Button
                     }
+                    if (isPaidOverTotal) {
+                        errorMsg = "Paid amount cannot exceed invoice total (${MoneyUtils.formatInr(totalPaise, currencySymbol)})."
+                        return@Button
+                    }
+                    if (paymentMethod != PaymentMethod.CREDIT && customPaidEdited && paidStr.isNotBlank() && parsedPaidInputPaise == null) {
+                        errorMsg = "Enter a valid paid amount."
+                        return@Button
+                    }
                     errorMsg = null
                     onSave(
                         custId, saleDate, deliveryDate, computedDrafts,
@@ -520,6 +538,10 @@ fun RecordPaymentSheet(
                     val amt = MoneyUtils.parseRupeesToPaise(amountStr) ?: 0L
                     if (amt <= 0L) {
                         errorMsg = "Enter a valid positive amount."
+                        return@Button
+                    }
+                    if (amt > outstandingPaise) {
+                        errorMsg = "Amount cannot exceed due balance (${MoneyUtils.formatInr(outstandingPaise, currencySymbol)})."
                         return@Button
                     }
                     onSave(amt, date, method, ref.trim(), notes.trim())

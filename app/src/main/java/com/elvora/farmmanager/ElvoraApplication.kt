@@ -7,6 +7,7 @@ import android.os.Build
 import com.elvora.farmmanager.data.cloud.CloudBackupPreferences
 import com.elvora.farmmanager.data.local.ElvoraDatabase
 import com.elvora.farmmanager.data.repository.FarmRepository
+import com.elvora.farmmanager.data.security.SecureCredentialStore
 import com.elvora.farmmanager.worker.CloudBackupWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,7 @@ class ElvoraApplication : Application() {
     val database: ElvoraDatabase by lazy { ElvoraDatabase.getInstance(this) }
     val repository: FarmRepository by lazy { FarmRepository(database) }
     val cloudBackupPreferences: CloudBackupPreferences by lazy { CloudBackupPreferences(this) }
+    val secureCredentialStore: SecureCredentialStore by lazy { SecureCredentialStore(this) }
 
     override fun onCreate() {
         super.onCreate()
@@ -26,6 +28,11 @@ class ElvoraApplication : Application() {
         applicationScope.launch {
             repository.ensureMasterData()
             val settings = repository.getSettings()
+            if (settings.aiApiKey.isNotBlank() &&
+                secureCredentialStore.migrateLegacyPlaintextKeyIfNeeded(settings.aiApiKey)
+            ) {
+                repository.updateSettings(settings.copy(aiApiKey = ""))
+            }
             if (settings.lowStockNotificationsEnabled || settings.harvestReminderEnabled) {
                 runCatching {
                     com.elvora.farmmanager.worker.FarmReminderWorker.schedule(this@ElvoraApplication)
@@ -33,7 +40,7 @@ class ElvoraApplication : Application() {
             }
             val cloud = cloudBackupPreferences.state.value
             if (cloud.isSignedIn && cloud.autoBackupEnabled) {
-                runCatching { CloudBackupWorker.schedule(this@ElvoraApplication) }
+                runCatching { CloudBackupWorker.schedule(this@ElvoraApplication, replaceExisting = false) }
             }
         }
     }

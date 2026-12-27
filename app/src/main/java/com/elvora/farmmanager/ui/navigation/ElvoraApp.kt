@@ -29,6 +29,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -126,7 +127,10 @@ fun ElvoraApp(viewModel: FarmViewModel) {
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
-                is UiEvent.Message -> snackbarHostState.showSnackbar(event.text)
+                is UiEvent.Message -> snackbarHostState.showSnackbar(
+                    message = event.text,
+                    duration = if (event.isError) SnackbarDuration.Long else SnackbarDuration.Short,
+                )
             }
         }
     }

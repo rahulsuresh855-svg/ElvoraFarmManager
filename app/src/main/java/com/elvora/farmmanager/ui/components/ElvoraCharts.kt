@@ -18,8 +18,8 @@ import com.patrykandpatrick.vico.compose.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.compose.cartesian.axis.VerticalAxis
 import com.patrykandpatrick.vico.compose.cartesian.data.CartesianChartModelProducer
 import com.patrykandpatrick.vico.compose.cartesian.data.CartesianValueFormatter
-import com.patrykandpatrick.vico.compose.cartesian.data.columnSeries
-import com.patrykandpatrick.vico.compose.cartesian.data.lineSeries
+import com.patrykandpatrick.vico.compose.cartesian.data.columnModel
+import com.patrykandpatrick.vico.compose.cartesian.data.lineModel
 import com.patrykandpatrick.vico.compose.cartesian.layer.ColumnCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.LineCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberColumnCartesianLayer
@@ -29,7 +29,35 @@ import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
 import com.patrykandpatrick.vico.compose.common.Fill
 import com.patrykandpatrick.vico.compose.common.component.rememberLineComponent
 import com.patrykandpatrick.vico.compose.common.component.rememberTextComponent
+import com.patrykandpatrick.vico.compose.common.data.ExtraStore
 import java.util.Locale
+import kotlin.math.roundToInt
+
+private val ChartLabelsKey = ExtraStore.Key<List<String>>()
+
+internal fun formatAxisLabel(labels: List<String>?, value: Double): String {
+    if (labels == null || !value.isFinite()) return "-"
+    val idx = value.roundToInt()
+    val raw = labels.getOrNull(idx) ?: return "-"
+    return raw.trim().ifEmpty { "-" }
+}
+
+internal fun formatYAxisValue(value: Double, prefix: String, suffix: String): String {
+    val safe = if (value.isFinite()) value else 0.0
+    val num = if (safe >= 1000.0 || safe <= -1000.0) {
+        String.format(Locale.ENGLISH, "%.1fk", safe / 1000.0)
+    } else if (safe == safe.toLong().toDouble()) {
+        safe.toLong().toString()
+    } else {
+        String.format(Locale.ENGLISH, "%.1f", safe)
+    }
+    return "$prefix$num$suffix".ifBlank { "0" }
+}
+
+internal fun sanitizeChartSeries(values: List<Double>, minPoints: Int): List<Double> {
+    val cleaned = values.map { if (it.isFinite()) it else 0.0 }
+    return if (cleaned.size < minPoints) cleaned + List(minPoints - cleaned.size) { 0.0 } else cleaned
+}
 
 @Composable
 fun ElvoraColumnChart(
@@ -42,25 +70,23 @@ fun ElvoraColumnChart(
     yUnitSuffix: String = "",
 ) {
     val modelProducer = remember { CartesianChartModelProducer() }
-    LaunchedEffect(values) {
-        val safeValues = if (values.isEmpty()) listOf(0.0) else values
+    LaunchedEffect(labels, values) {
+        val safeValues = sanitizeChartSeries(values, minPoints = 1)
+        val safeLabels = labels.map { it.trim().ifEmpty { "-" } }
         modelProducer.runTransaction {
-            columnSeries { series(safeValues) }
+            columnModel { series(safeValues) }
+            extras { it[ChartLabelsKey] = safeLabels }
         }
     }
 
-    val xFormatter = remember(labels) {
-        CartesianValueFormatter { _, value, _ ->
-            val idx = value.toInt()
-            labels.getOrElse(idx) { "" }.ifBlank { " " }
+    val xFormatter = remember {
+        CartesianValueFormatter { context, value, _ ->
+            formatAxisLabel(context.model.extraStore.getOrNull(ChartLabelsKey), value)
         }
     }
     val yFormatter = remember(yUnitPrefix, yUnitSuffix) {
         CartesianValueFormatter { _, value, _ ->
-            val num = if (value >= 1000) String.format(Locale.ENGLISH, "%.1fk", value / 1000.0)
-            else if (value == value.toLong().toDouble()) value.toLong().toString()
-            else String.format(Locale.ENGLISH, "%.1f", value)
-            "$yUnitPrefix$num$yUnitSuffix"
+            formatYAxisValue(value, yUnitPrefix, yUnitSuffix)
         }
     }
 
@@ -99,25 +125,23 @@ fun ElvoraLineChart(
     yUnitSuffix: String = "",
 ) {
     val modelProducer = remember { CartesianChartModelProducer() }
-    LaunchedEffect(values) {
-        val safeValues = if (values.size < 2) values + List(2 - values.size) { 0.0 } else values
+    LaunchedEffect(labels, values) {
+        val safeValues = sanitizeChartSeries(values, minPoints = 2)
+        val safeLabels = labels.map { it.trim().ifEmpty { "-" } }
         modelProducer.runTransaction {
-            lineSeries { series(safeValues) }
+            lineModel { series(safeValues) }
+            extras { it[ChartLabelsKey] = safeLabels }
         }
     }
 
-    val xFormatter = remember(labels) {
-        CartesianValueFormatter { _, value, _ ->
-            val idx = value.toInt()
-            labels.getOrElse(idx) { "" }.ifBlank { " " }
+    val xFormatter = remember {
+        CartesianValueFormatter { context, value, _ ->
+            formatAxisLabel(context.model.extraStore.getOrNull(ChartLabelsKey), value)
         }
     }
     val yFormatter = remember(yUnitPrefix, yUnitSuffix) {
         CartesianValueFormatter { _, value, _ ->
-            val num = if (value >= 1000) String.format(Locale.ENGLISH, "%.1fk", value / 1000.0)
-            else if (value == value.toLong().toDouble()) value.toLong().toString()
-            else String.format(Locale.ENGLISH, "%.1f", value)
-            "$yUnitPrefix$num$yUnitSuffix"
+            formatYAxisValue(value, yUnitPrefix, yUnitSuffix)
         }
     }
 

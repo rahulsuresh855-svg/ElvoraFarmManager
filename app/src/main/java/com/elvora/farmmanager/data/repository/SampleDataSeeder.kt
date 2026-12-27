@@ -222,7 +222,7 @@ object SampleDataSeeder {
             type = ReturnType.CUSTOMER_RETURN,
             saleId = lastSaleId,
             saleItemId = null,
-            customerId = c3,
+            customerId = c1,
             batchId = b2,
             inventoryItemId = null,
             quantityWeightGrams = 400L,

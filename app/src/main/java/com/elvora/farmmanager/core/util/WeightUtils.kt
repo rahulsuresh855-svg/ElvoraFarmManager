@@ -13,11 +13,13 @@ object WeightUtils {
     const val GRAMS_PER_KG = 1000L
     const val SCALE = 1000L
 
-    fun kgToGrams(kg: Double): Long =
-        BigDecimal.valueOf(kg)
+    fun kgToGrams(kg: Double): Long {
+        require(kg.isFinite()) { "Weight must be a finite number." }
+        return BigDecimal.valueOf(kg)
             .multiply(BigDecimal(GRAMS_PER_KG))
             .setScale(0, RoundingMode.HALF_UP)
             .longValueExact()
+    }
 
     fun parseKgToGrams(input: String): Long? {
         val cleaned = input.trim().replace(",", "")
@@ -59,13 +61,17 @@ object WeightUtils {
         }
     }
 
-    fun toGrams(quantity: Double, unit: SaleUnit, packWeightGrams: Long): Long = when (unit) {
-        SaleUnit.KG -> kgToGrams(quantity)
-        SaleUnit.GRAM -> BigDecimal.valueOf(quantity).setScale(0, RoundingMode.HALF_UP).longValueExact()
-        SaleUnit.PACK -> BigDecimal.valueOf(quantity)
-            .multiply(BigDecimal.valueOf(packWeightGrams))
-            .setScale(0, RoundingMode.HALF_UP)
-            .longValueExact()
+    fun toGrams(quantity: Double, unit: SaleUnit, packWeightGrams: Long): Long {
+        require(quantity.isFinite()) { "Quantity must be a finite number." }
+        require(packWeightGrams > 0L) { "Pack weight must be greater than zero." }
+        return when (unit) {
+            SaleUnit.KG -> kgToGrams(quantity)
+            SaleUnit.GRAM -> BigDecimal.valueOf(quantity).setScale(0, RoundingMode.HALF_UP).longValueExact()
+            SaleUnit.PACK -> BigDecimal.valueOf(quantity)
+                .multiply(BigDecimal.valueOf(packWeightGrams))
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValueExact()
+        }
     }
 
     fun gramsToKgDouble(grams: Long): Double =
